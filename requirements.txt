@@ -1,0 +1,8 @@
+streamlit
+torch
+torchvision
+timm
+numpy
+pillow
+matplotlib
+reportlab

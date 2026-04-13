@@ -1,0 +1,685 @@
+from google.colab import drive
+drive.mount('/content/drive')
+
+import os
+
+base_path = "/content/drive/MyDrive/Alzheimer_LDM"
+
+folders = [
+    "data",
+    "models",
+    "outputs",
+    "generated",
+    "checkpoints"
+]
+
+for folder in folders:
+    os.makedirs(os.path.join(base_path, folder), exist_ok=True)
+
+print("✅ Folder structure created")
+
+!pip install timm matplotlib scikit-learn tqdm
+
+import os
+
+print(os.listdir('/content/drive/MyDrive'))
+
+import os
+
+print(os.listdir('/content/drive/MyDrive/Alzheimer_LDM (1)'))
+
+import zipfile
+
+zip_path = "/content/drive/MyDrive/Alzheimer_LDM (1)/data.zip"
+extract_path = "/content/drive/MyDrive/Alzheimer_LDM (1)/data"
+
+with zipfile.ZipFile(zip_path, 'r') as zip_ref:
+    zip_ref.extractall(extract_path)
+
+print("✅ Dataset extracted")
+
+import os
+from PIL import Image
+from torchvision import transforms
+from torch.utils.data import Dataset, DataLoader
+
+# Path
+data_path = "/content/drive/MyDrive/Alzheimer_LDM (1)/data/Dataset"
+
+# Transform (keep small for diffusion)
+transform = transforms.Compose([
+    transforms.Resize((64, 64)),
+    transforms.ToTensor()
+])
+
+# Custom Dataset
+class MRIDataset(Dataset):
+    def __init__(self, root_dir, transform=None):
+        self.images = []
+        self.transform = transform
+
+        for label in os.listdir(root_dir):
+            class_path = os.path.join(root_dir, label)
+            if os.path.isdir(class_path):
+                for img in os.listdir(class_path):
+                    self.images.append(os.path.join(class_path, img))
+
+    def __len__(self):
+        return len(self.images)
+
+    def __getitem__(self, idx):
+        img_path = self.images[idx]
+        image = Image.open(img_path).convert("RGB")
+
+        if self.transform:
+            image = self.transform(image)
+
+        return image
+
+# Load dataset
+dataset = MRIDataset(data_path, transform=transform)
+dataloader = DataLoader(dataset, batch_size=16, shuffle=True)
+
+print("✅ Total images:", len(dataset))
+
+dataset = MRIDataset(data_path, transform=transform)
+dataloader = DataLoader(dataset, batch_size=16, shuffle=True)
+
+print("✅ Total images:", len(dataset))
+
+import os
+
+base = "/content/drive/MyDrive/Alzheimer_LDM (1)/data"
+
+for root, dirs, files in os.walk(base):
+    print("📁", root)
+    print("   folders:", dirs)
+    print("   files:", len(files))
+    print()
+
+import matplotlib.pyplot as plt
+
+# Get one batch
+images = next(iter(dataloader))
+
+# Show first 6 images
+plt.figure(figsize=(10,5))
+
+for i in range(6):
+    plt.subplot(2, 3, i+1)
+    plt.imshow(images[i].permute(1,2,0))
+    plt.axis('off')
+
+plt.suptitle("Sample MRI Images (64x64)")
+plt.show()
+
+import torch
+import torch.nn as nn
+
+# Simple Autoencoder (lightweight)
+class Autoencoder(nn.Module):
+    def __init__(self):
+        super().__init__()
+
+        # Encoder
+        self.encoder = nn.Sequential(
+            nn.Conv2d(3, 32, 4, 2, 1),  # 64 → 32
+            nn.ReLU(),
+            nn.Conv2d(32, 64, 4, 2, 1), # 32 → 16
+            nn.ReLU(),
+            nn.Conv2d(64, 128, 4, 2, 1), # 16 → 8
+            nn.ReLU()
+        )
+
+        # Decoder
+        self.decoder = nn.Sequential(
+            nn.ConvTranspose2d(128, 64, 4, 2, 1), # 8 → 16
+            nn.ReLU(),
+            nn.ConvTranspose2d(64, 32, 4, 2, 1), # 16 → 32
+            nn.ReLU(),
+            nn.ConvTranspose2d(32, 3, 4, 2, 1),  # 32 → 64
+            nn.Sigmoid()
+        )
+
+    def forward(self, x):
+        z = self.encoder(x)
+        x_recon = self.decoder(z)
+        return x_recon
+
+# Initialize
+device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+model = Autoencoder().to(device)
+
+print("✅ Autoencoder ready on:", device)
+
+import torch.optim as optim
+from tqdm import tqdm
+
+criterion = nn.MSELoss()
+optimizer = optim.Adam(model.parameters(), lr=1e-3)
+
+epochs = 5  # keep small
+
+for epoch in range(epochs):
+    total_loss = 0
+
+    for images in tqdm(dataloader):
+        images = images.to(device)
+
+        outputs = model(images)
+        loss = criterion(outputs, images)
+
+        optimizer.zero_grad()
+        loss.backward()
+        optimizer.step()
+
+        total_loss += loss.item()
+
+    print(f"Epoch {epoch+1}, Loss: {total_loss/len(dataloader):.4f}")
+
+import matplotlib.pyplot as plt
+
+model.eval()
+
+images = next(iter(dataloader)).to(device)
+
+with torch.no_grad():
+    recon = model(images)
+
+# Move to CPU
+images = images.cpu()
+recon = recon.cpu()
+
+plt.figure(figsize=(10,5))
+
+for i in range(6):
+    # Original
+    plt.subplot(2, 6, i+1)
+    plt.imshow(images[i].permute(1,2,0))
+    plt.title("Original")
+    plt.axis('off')
+
+    # Reconstructed
+    plt.subplot(2, 6, i+7)
+    plt.imshow(recon[i].permute(1,2,0))
+    plt.title("Recon")
+    plt.axis('off')
+
+plt.show()
+
+import torch
+
+def add_noise(x, noise_level=0.3):
+    noise = torch.randn_like(x)
+    noisy_image = x + noise_level * noise
+    noisy_image = torch.clamp(noisy_image, 0., 1.)
+    return noisy_image
+
+images = next(iter(dataloader)).to(device)
+noisy = add_noise(images)
+
+images = images.cpu()
+noisy = noisy.cpu()
+
+import matplotlib.pyplot as plt
+
+plt.figure(figsize=(10,5))
+
+for i in range(6):
+    # Original
+    plt.subplot(2, 6, i+1)
+    plt.imshow(images[i].permute(1,2,0))
+    plt.title("Original")
+    plt.axis('off')
+
+    # Noisy
+    plt.subplot(2, 6, i+7)
+    plt.imshow(noisy[i].permute(1,2,0))
+    plt.title("Noisy")
+    plt.axis('off')
+
+plt.show()
+
+epochs = 5
+
+for epoch in range(epochs):
+    total_loss = 0
+
+    for images in tqdm(dataloader):
+        images = images.to(device)
+
+        # Add noise
+        noisy_images = add_noise(images)
+
+        # Predict clean image
+        outputs = model(noisy_images)
+
+        loss = criterion(outputs, images)
+
+        optimizer.zero_grad()
+        loss.backward()
+        optimizer.step()
+
+        total_loss += loss.item()
+
+    print(f"Epoch {epoch+1}, Loss: {total_loss/len(dataloader):.4f}")
+
+model.eval()
+
+images = next(iter(dataloader)).to(device)
+
+# Add noise
+noisy = add_noise(images)
+
+with torch.no_grad():
+    denoised = model(noisy)
+
+# Move to CPU
+images = images.cpu()
+noisy = noisy.cpu()
+denoised = denoised.cpu()
+
+import matplotlib.pyplot as plt
+
+plt.figure(figsize=(12,6))
+
+for i in range(5):
+    # Original
+    plt.subplot(3, 5, i+1)
+    plt.imshow(images[i].permute(1,2,0))
+    plt.title("Original")
+    plt.axis('off')
+
+    # Noisy
+    plt.subplot(3, 5, i+6)
+    plt.imshow(noisy[i].permute(1,2,0))
+    plt.title("Noisy")
+    plt.axis('off')
+
+    # Denoised
+    plt.subplot(3, 5, i+11)
+    plt.imshow(denoised[i].permute(1,2,0))
+    plt.title("Denoised")
+    plt.axis('off')
+
+plt.show()
+
+model.eval()
+
+# Start from pure noise
+noise = torch.randn(8, 3, 64, 64).to(device)
+
+generated = generated.cpu()
+
+# Normalize for visibility
+generated = (generated - generated.min()) / (generated.max() - generated.min())
+
+import matplotlib.pyplot as plt
+
+plt.figure(figsize=(10,5))
+
+for i in range(6):
+    plt.subplot(2, 3, i+1)
+    plt.imshow(generated[i].permute(1,2,0))
+    plt.title("Generated")
+    plt.axis('off')
+
+plt.show()
+
+model.eval()
+
+images = next(iter(dataloader)).to(device)
+
+# Add stronger noise
+noisy = add_noise(images, noise_level=0.6)
+
+with torch.no_grad():
+    generated = model(noisy)
+
+# Move to CPU
+images = images.cpu()
+generated = generated.cpu()
+
+import matplotlib.pyplot as plt
+
+plt.figure(figsize=(10,5))
+
+for i in range(5):
+    # Original
+    plt.subplot(2, 5, i+1)
+    plt.imshow(images[i].permute(1,2,0))
+    plt.title("Original")
+    plt.axis('off')
+
+    # Generated (variation)
+    plt.subplot(2, 5, i+6)
+    plt.imshow(generated[i].permute(1,2,0))
+    plt.title("Generated")
+    plt.axis('off')
+
+plt.show()
+
+import os
+from torchvision.utils import save_image
+
+save_path = "/content/drive/MyDrive/Alzheimer_LDM (1)/generated"
+os.makedirs(save_path, exist_ok=True)
+
+for i in range(len(generated)):
+    save_image(generated[i], f"{save_path}/gen_{i}.png")
+
+print("✅ Generated images saved")
+
+class MRIDatasetWithLabels(Dataset):
+    def __init__(self, root_dir, transform=None):
+        self.images = []
+        self.labels = []
+        self.transform = transform
+
+        self.class_names = os.listdir(root_dir)
+
+        for label_idx, label in enumerate(self.class_names):
+            class_path = os.path.join(root_dir, label)
+            if os.path.isdir(class_path):
+                for img in os.listdir(class_path):
+                    self.images.append(os.path.join(class_path, img))
+                    self.labels.append(label_idx)
+
+    def __len__(self):
+        return len(self.images)
+
+    def __getitem__(self, idx):
+        img_path = self.images[idx]
+        image = Image.open(img_path).convert("RGB")
+
+        if self.transform:
+            image = self.transform(image)
+
+        label = self.labels[idx]
+        return image, label
+
+dataset_labeled = MRIDatasetWithLabels(data_path, transform=transform)
+dataloader_labeled = DataLoader(dataset_labeled, batch_size=16, shuffle=True)
+
+print("✅ Labeled dataset ready")
+
+import torch
+
+def get_class_images(dataloader, target_class, num_samples=8):
+    selected_images = []
+
+    for images, labels in dataloader:
+        for i in range(len(labels)):
+            if labels[i] == target_class:
+                selected_images.append(images[i])
+
+            if len(selected_images) >= num_samples:
+                return torch.stack(selected_images)
+
+    return torch.stack(selected_images)
+
+# 0,1,2,3 depending on class order
+class_id = 2
+
+class_images = get_class_images(dataloader_labeled, class_id).to(device)
+
+print("✅ Selected class images:", class_images.shape)
+
+print(dataset_labeled.class_names)
+
+model.eval()
+
+noisy = add_noise(class_images, noise_level=0.6)
+
+with torch.no_grad():
+    generated_class = model(noisy)
+
+# Move to CPU
+class_images = class_images.cpu()
+generated_class = generated_class.cpu()
+
+import matplotlib.pyplot as plt
+
+plt.figure(figsize=(10,5))
+
+for i in range(5):
+    # Original
+    plt.subplot(2, 5, i+1)
+    plt.imshow(class_images[i].permute(1,2,0))
+    plt.title("Original")
+    plt.axis('off')
+
+    # Generated
+    plt.subplot(2, 5, i+6)
+    plt.imshow(generated_class[i].permute(1,2,0))
+    plt.title("Generated")
+    plt.axis('off')
+
+plt.show()
+
+import torch
+
+def extract_features(images, model):
+    with torch.no_grad():
+        features = model.encoder(images.to(device))
+        features = features.view(features.size(0), -1)
+    return features.cpu()
+
+real_feats = extract_features(class_images.to(device), model)
+gen_feats = extract_features(generated_class.to(device), model)
+
+from sklearn.decomposition import PCA
+import matplotlib.pyplot as plt
+
+# Combine
+features = torch.cat([real_feats, gen_feats], dim=0).numpy()
+
+labels = [0]*len(real_feats) + [1]*len(gen_feats)
+
+# PCA
+pca = PCA(n_components=2)
+reduced = pca.fit_transform(features)
+
+# Plot
+plt.figure(figsize=(6,6))
+
+for i in range(len(reduced)):
+    if labels[i] == 0:
+        plt.scatter(reduced[i,0], reduced[i,1], label="Real" if i==0 else "")
+    else:
+        plt.scatter(reduced[i,0], reduced[i,1], label="Generated" if i==len(real_feats) else "")
+
+plt.legend()
+plt.title("PCA: Real vs Generated MRI")
+plt.show()
+
+from sklearn.manifold import TSNE
+import matplotlib.pyplot as plt
+
+# Combine features
+features = torch.cat([real_feats, gen_feats], dim=0).numpy()
+labels = [0]*len(real_feats) + [1]*len(gen_feats)
+
+# t-SNE
+tsne = TSNE(n_components=2, perplexity=5, random_state=42)
+reduced = tsne.fit_transform(features)
+
+# Plot
+plt.figure(figsize=(6,6))
+
+for i in range(len(reduced)):
+    if labels[i] == 0:
+        plt.scatter(reduced[i,0], reduced[i,1], label="Real" if i==0 else "")
+    else:
+        plt.scatter(reduced[i,0], reduced[i,1], label="Generated" if i==len(real_feats) else "")
+
+plt.legend()
+plt.title("t-SNE: Real vs Generated MRI")
+plt.show()
+
+all_features = []
+all_labels = []
+
+for images, labels in dataloader_labeled:
+    feats = extract_features(images.to(device), model)
+    all_features.append(feats)
+    all_labels.extend(labels.numpy())
+
+# Combine
+all_features = torch.cat(all_features, dim=0).numpy()
+
+print("✅ Features shape:", all_features.shape)
+
+from sklearn.manifold import TSNE
+import matplotlib.pyplot as plt
+import numpy as np
+
+tsne = TSNE(n_components=2, perplexity=30, random_state=42)
+reduced = tsne.fit_transform(all_features)
+
+labels = np.array(all_labels)
+
+plt.figure(figsize=(7,7))
+
+for class_id in np.unique(labels):
+    idx = labels == class_id
+    plt.scatter(reduced[idx,0], reduced[idx,1], label=f"Class {class_id}", alpha=0.6)
+
+plt.legend()
+plt.title("t-SNE: Latent Space (All Classes)")
+plt.show()
+
+# Take two images from dataset
+img1 = dataset[0].unsqueeze(0).to(device)
+img2 = dataset[100].unsqueeze(0).to(device)
+
+with torch.no_grad():
+    z1 = model.encoder(img1)
+    z2 = model.encoder(img2)
+
+import numpy as np
+
+alphas = np.linspace(0, 1, 8)
+
+interpolations = []
+
+with torch.no_grad():
+    for alpha in alphas:
+        z = (1 - alpha) * z1 + alpha * z2
+        img = model.decoder(z)
+        interpolations.append(img.cpu())
+
+import matplotlib.pyplot as plt
+
+plt.figure(figsize=(12,3))
+
+for i, img in enumerate(interpolations):
+    plt.subplot(1, len(interpolations), i+1)
+    plt.imshow(img.squeeze().permute(1,2,0))
+    plt.title(f"{round(alphas[i],2)}")
+    plt.axis('off')
+
+plt.suptitle("Latent Interpolation (MRI Transition)")
+plt.show()
+
+model.eval()
+
+images = next(iter(dataloader)).to(device)
+img = images[0].unsqueeze(0)
+
+steps = 5
+noise_levels = torch.linspace(0, 0.8, steps)
+
+noisy_images = []
+denoised_images = []
+
+with torch.no_grad():
+    for nl in noise_levels:
+        noisy = add_noise(img, noise_level=nl.item())
+        denoised = model(noisy)
+
+        noisy_images.append(noisy.cpu())
+        denoised_images.append(denoised.cpu())
+
+import matplotlib.pyplot as plt
+
+plt.figure(figsize=(15,5))
+
+# Row 1: Noisy progression
+for i in range(steps):
+    plt.subplot(2, steps, i+1)
+    plt.imshow(noisy_images[i].squeeze().permute(1,2,0))
+    plt.title(f"Noise {round(noise_levels[i].item(),2)}")
+    plt.axis('off')
+
+# Row 2: Denoised
+for i in range(steps):
+    plt.subplot(2, steps, i+1+steps)
+    plt.imshow(denoised_images[i].squeeze().permute(1,2,0))
+    plt.title("Denoised")
+    plt.axis('off')
+
+plt.suptitle("Diffusion Process Visualization")
+plt.show()
+
+import matplotlib.pyplot as plt
+
+plt.figure(figsize=(15,5))
+
+# Row 1: Noisy progression
+for i in range(steps):
+    plt.subplot(2, steps, i+1)
+    plt.imshow(noisy_images[i].squeeze().permute(1,2,0))
+    plt.title(f"Noise {round(noise_levels[i].item(),2)}")
+    plt.axis('off')
+
+# Row 2: Denoised
+for i in range(steps):
+    plt.subplot(2, steps, i+1+steps)
+    plt.imshow(denoised_images[i].squeeze().permute(1,2,0))
+    plt.title("Denoised")
+    plt.axis('off')
+
+plt.suptitle("Diffusion Process Visualization")
+plt.show()
+
+import os
+export_path = "/content/drive/MyDrive/Alzheimer_LDM (1)/FINAL_EXPORT"
+os.makedirs(export_path, exist_ok=True)
+
+print("✅ Export folder ready")
+
+import os
+import torch
+
+# Correct path
+model_dir = "/content/drive/MyDrive/Alzheimer_LDM (1)/models"
+os.makedirs(model_dir, exist_ok=True)
+
+model_path = f"{model_dir}/autoencoder.pth"
+
+# Save model
+torch.save(model.state_dict(), model_path)
+
+print("✅ Model saved at:", model_path)
+
+print(os.listdir("/content/drive/MyDrive/Alzheimer_LDM (1)/models"))
+
+import shutil
+
+shutil.copy(
+    "/content/drive/MyDrive/Alzheimer_LDM (1)/models/autoencoder.pth",
+    f"{export_path}/autoencoder.pth"
+)
+
+print("✅ Model copied to export folder")
+
+import shutil
+
+# Give proper name
+zip_drive_path = "/content/drive/MyDrive/Alzheimer_LDM (1)/Latent_Diffusion_Module"
+
+# Create zip in Drive
+shutil.make_archive(zip_drive_path, 'zip', export_path)
+
+print("✅ ZIP saved in Drive")
